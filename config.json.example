@@ -1,0 +1,14 @@
+{
+  "term": "25S",
+  "courses": [
+    {
+      "subject": "COM SCI",
+      "number": "131"
+    },
+    {
+      "subject": "MATH",
+      "number": "33A",
+      "sections": ["Dis 1A", "Dis 1B"]
+    }
+  ]
+}

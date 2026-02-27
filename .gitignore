@@ -1,0 +1,7 @@
+.env
+config.json
+tracked.json
+__pycache__/
+*.pyc
+.venv/
+venv/
