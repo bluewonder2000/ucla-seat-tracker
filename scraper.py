@@ -9,6 +9,7 @@ Three endpoints are used:
 All data is publicly accessible; no login required.
 """
 
+import html as _html
 import json
 import re
 import time
@@ -60,18 +61,41 @@ def _get(url, params=None, headers=None):
 def get_subject_areas():
     """
     Fetch all subject areas from the main SOC page.
-    The page embeds: var subjects = '[{"label":"...","value":"..."},...]'
+
+    The page embeds them as an HTML-entity-encoded JSON array inside a
+    SearchPanelSetup('...') call:
+        SearchPanelSetup('[{"label":"...","value":"..."},...]')
+    Values may have trailing whitespace; this function strips them.
     Returns list of dicts with 'label' and 'value' keys.
     """
     resp = _get(BASE)
-    match = re.search(r"var\s+subjects\s*=\s*'(\[.*?\])'", resp.text, re.DOTALL)
+
+    # The subjects array is HTML-entity-encoded inside a SearchPanelSetup() call.
+    # Match the entity-encoded array directly to avoid multi-call ambiguity.
+    match = re.search(
+        r'(\[\{&quot;label&quot;.*?\}\])',
+        resp.text,
+        re.DOTALL,
+    )
+    # Legacy fallback: old page format had var subjects = '[{...}]'
+    if not match:
+        match = re.search(
+            r"var\s+subjects\s*=\s*'(\[.*?\])'",
+            resp.text,
+            re.DOTALL,
+        )
+
     if not match:
         log.error("Could not find subject areas on SOC page")
         return []
 
-    raw = match.group(1).replace("&quot;", '"').replace("&amp;", "&")
+    raw = _html.unescape(match.group(1))
     try:
-        return json.loads(raw)
+        subjects = json.loads(raw)
+        # Strip trailing spaces that UCLA embeds in some codes (e.g. 'ASL   ')
+        for s in subjects:
+            s["value"] = s["value"].strip()
+        return subjects
     except json.JSONDecodeError:
         log.error("Failed to parse subject areas JSON")
         return []
@@ -88,15 +112,11 @@ def _parse_courses_from_html(html_text):
     courses = []
 
     for title_div in soup.select(".class-title"):
-        link = title_div.select_one("h3 a")
+        link = title_div.select_one("h3 a") or title_div.select_one("h3 button")
         if not link:
             continue
 
-        text = link.get_text(strip=True)
-        # Format: "131 - Introduction to Computer Science"
-        parts = text.split(" - ", 1)
-        number = parts[0].strip() if parts else text
-        title = parts[1].strip() if len(parts) > 1 else ""
+        text = (link.string or link.get_text()).strip()
         course_id = title_div.get("id", "")
 
         # Find the matching <script> with the model data
@@ -104,22 +124,30 @@ def _parse_courses_from_html(html_text):
         if not script or not script.string:
             continue
 
-        model_match = re.search(r"\{[^}]*Token[^}]*\}", script.string, re.DOTALL)
+        # Extract JSON from AddToCourseData("...", {...})
+        model_match = re.search(
+            r'AddToCourseData\("[^"]*",\s*(\{[^}]+\})\)',
+            script.string,
+        )
         if not model_match:
+            log.warning("Could not parse model for course %s", course_id)
             continue
 
-        # The JS object uses unquoted keys; convert to valid JSON
-        raw_model = model_match.group(0)
-        raw_model = re.sub(r"(\w+)\s*:", r'"\1":', raw_model)
-        raw_model = raw_model.replace("'", '"')
-        raw_model = re.sub(r",\s*}", "}", raw_model)
-        raw_model = raw_model.replace("null", "null")
-
         try:
-            model = json.loads(raw_model)
+            model = json.loads(model_match.group(1))
         except json.JSONDecodeError:
             log.warning("Could not parse model for course %s", course_id)
             continue
+
+        # Format: "131 - Introduction to Computer Science"
+        parts = text.split(" - ", 1)
+        number = parts[0].strip() if parts else text
+        title  = parts[1].strip() if len(parts) > 1 else ""
+
+        # Fallback: derive number from CatalogNumber in model when text is empty
+        if not number:
+            raw_cat = model.get("CatalogNumber", "").strip()
+            number = raw_cat.lstrip("0") or raw_cat  # strip leading zeros
 
         courses.append({
             "id": course_id,

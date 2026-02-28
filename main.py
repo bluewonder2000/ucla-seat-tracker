@@ -109,7 +109,7 @@ def main():
 
     trk = tracker_mod.Tracker()
 
-    term = os.getenv("UCLA_TERM", "25S")
+    term = os.getenv("UCLA_TERM", "26S")
     load_config_courses(trk, term)
 
     app = bot_mod.create_bot(token, trk)
